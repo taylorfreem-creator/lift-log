@@ -426,7 +426,7 @@
   }
   function friendlyError(e) {
     const A = AnthropicSDK;
-    if (A && e instanceof A.AuthenticationError) return 'Your API key was rejected. Check it in Settings.';
+    if (A && e instanceof A.AuthenticationError) return `Your API key was rejected (401): ${e.error?.error?.message || e.message}. Check it in Settings.`;
     if (A && e instanceof A.PermissionDeniedError) return "That API key isn't allowed to use this model.";
     if (A && e instanceof A.RateLimitError) return 'Too many requests (or out of API credit). Try again shortly.';
     if (A && e instanceof A.APIConnectionError) return 'No connection to Claude. Check your internet.';
