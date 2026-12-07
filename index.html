@@ -517,13 +517,19 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
     const haveKey = !!localStorage.getItem(API_KEY_STORE);
     openSheet(`<h2>End week ${wk.n}</h2>
       ${haveKey ? `<div class="prose muted">Claude reviews both sessions and sets week ${wk.n + 1}'s weights. Costs a few cents on your API key.</div>`
-        : `<div class="banner">No Claude API key yet. Add one in Settings for reviews. Without it, next week just copies this week's weights.</div>`}
+        : `<div class="prose muted">No API key? Tap <b>Copy for Claude chat</b>, paste it in your workout chat, then bring Claude's plan back here with <b>Paste plan from chat</b>.</div>`}
+      <div class="stack" style="margin-bottom:10px">
+        <button class="btn" data-x="copy">Copy for Claude chat</button>
+        <button class="btn ${haveKey ? '' : 'primary'}" data-x="paste">Paste plan from chat</button>
+      </div>
       <div class="row" style="justify-content:flex-end">
         <button class="btn" data-x="close">Cancel</button>
-        ${haveKey ? `<button class="btn" data-x="plain">Skip review</button>` : `<button class="btn primary" data-x="plain">Copy weights to week ${wk.n + 1}</button>`}
+        ${haveKey ? `<button class="btn" data-x="plain">Skip review</button>` : `<button class="btn" data-x="plain">Just copy weights to week ${wk.n + 1}</button>`}
         ${haveKey ? `<button class="btn primary" data-x="go">Review with Claude</button>` : ''}
       </div>`);
     sheetBtn('close', closeSheet);
+    sheetBtn('copy', () => copyText(chatText(S.weeks.slice(-2))));
+    sheetBtn('paste', () => pastePlan(wk));
     sheetBtn('plain', () => { snapshot(); wk.ended = true; S.weeks.push(weekFrom(wk, wk.n + 1, '')); save(); closeSheet(); day = 'A'; render(); toast(`Week ${wk.n + 1} started`); });
     sheetBtn('go', async () => {
       $('sheet').innerHTML = `<h2>Reviewing week ${wk.n}…</h2><div class="prose muted"><span class="spinner"></span>Claude is reading this week and your recent history. This can take up to a minute.</div>`;
@@ -531,17 +537,64 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
         const recent = ended().slice(-6).map(w => weekText(w)).join('\n\n');
         const user = `Recent history (oldest first):\n\n${recent || '(none)'}\n\n${weekText(wk)}\n\nReview week ${wk.n} and plan week ${wk.n + 1}.`;
         const r = await askJSON({ system: REVIEW_SYSTEM(), user, schema: REVIEW_SCHEMA, effort: 'high' });
-        snapshot();
-        wk.review = { summary: r.week_summary, A: r.sessions.find(s => s.day === 'A')?.review || '', B: r.sessions.find(s => s.day === 'B')?.review || '' };
-        wk.ended = true;
-        S.weeks.push(weekFromPlan(wk, wk.n + 1, r.next_week));
-        save(); day = 'A'; render();
-        showReview(wk);
+        applyReview(wk, r);
       } catch (e) {
         $('sheet').innerHTML = `<h2>Review failed</h2><div class="banner">${esc(friendlyError(e))}</div><div class="hint">Nothing changed; week ${wk.n} is still open.</div><div class="row" style="justify-content:flex-end"><button class="btn" data-x="close">Close</button></div>`;
         sheetBtn('close', closeSheet);
       }
     });
+  }
+  // Close the week with a review + plan (from the API or pasted from a chat).
+  function applyReview(wk, r) {
+    snapshot();
+    wk.review = { summary: r.week_summary || '', A: r.sessions?.find(s => s.day === 'A')?.review || '', B: r.sessions?.find(s => s.day === 'B')?.review || '' };
+    wk.ended = true;
+    S.weeks.push(weekFromPlan(wk, wk.n + 1, r.next_week));
+    save(); day = 'A'; render();
+    showReview(wk);
+  }
+  // Pull the plan JSON out of whatever was pasted: a code block, a whole reply, or a file.
+  function parsePlan(text) {
+    const k = text.indexOf('LIFTLOG_PLAN'); if (k >= 0) text = text.slice(k);
+    const i = text.indexOf('{');
+    // Find the matching closing brace, skipping braces inside strings.
+    let j = -1;
+    for (let k = i, depth = 0, str = false; i >= 0 && k < text.length; k++) {
+      const c = text[k];
+      if (str) { if (c === '\\') k++; else if (c === '"') str = false; continue; }
+      if (c === '"') str = true; else if (c === '{') depth++; else if (c === '}' && --depth === 0) { j = k; break; }
+    }
+    if (i < 0 || j < i) throw new Error("Couldn't find the plan in that text. Copy Claude's whole reply, including the code block.");
+    let r;
+    try { r = JSON.parse(text.slice(i, j + 1)); } catch { throw new Error("The plan block isn't complete. Ask Claude to resend the LIFTLOG_PLAN block, then copy it whole."); }
+    if (!Array.isArray(r.next_week) || !r.next_week.length) throw new Error('That text has no next_week plan in it.');
+    for (const d of r.next_week) {
+      if (!['A', 'B'].includes(d.day) || !Array.isArray(d.exercises)) throw new Error('Each day in the plan needs "day" (A or B) and "exercises".');
+      d.plan = d.plan || '';
+      for (const x of d.exercises) {
+        if (!x.name || !Array.isArray(x.set_weights)) throw new Error(`An exercise is missing its name or set_weights.`);
+        x.reps = x.reps || '8-12'; x.cue = x.cue || ''; x.smith = x.smith ?? /smith/i.test(x.name);
+        x.set_weights = x.set_weights.map(Number).map(w => Number.isFinite(w) ? w : null);
+      }
+    }
+    return r;
+  }
+  function pastePlan(wk) {
+    openSheet(`<h2>Paste plan from chat</h2>
+      <div class="prose muted">Copy Claude's reply (or just its LIFTLOG_PLAN block) and paste it here. Week ${wk.n} closes and week ${wk.n + 1} is set up with the new targets.</div>
+      <textarea id="planText" rows="8" style="width:100%" placeholder="Paste Claude's reply here"></textarea>
+      <input type="file" id="planFile" accept=".json,.txt,application/json,text/plain" hidden>
+      <div id="planErr" class="hint"></div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn" data-x="close">Cancel</button>
+        <button class="btn" data-x="file">Choose file</button>
+        <button class="btn primary" data-x="use">Use this plan</button>
+      </div>`);
+    const use = text => { try { applyReview(wk, parsePlan(text)); toast(`Week ${wk.n + 1} planned`); } catch (e) { $('planErr').textContent = e.message; } };
+    sheetBtn('close', closeSheet);
+    sheetBtn('file', () => $('planFile').click());
+    $('planFile').onchange = async e => { const f = e.target.files[0]; if (f) use(await f.text()); };
+    sheetBtn('use', () => { const t = $('planText').value.trim(); if (t) use(t); else $('planText').focus(); });
   }
   function weekFromPlan(prev, n, plan) {
     const base = weekFrom(prev, n, '');
@@ -718,8 +771,32 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
     const cur = current();
     const head = `Lift Log export · ${weeks.length === 1 ? `week ${weeks[0].n}` : `weeks ${weeks[0].n}–${weeks.at(-1).n}`} · Smith bar ${S.settings.bar} lb\n` +
       `Sets are weight x reps (lb). Week ${cur.n} is ${hasLogged(cur) ? 'in progress' : 'planned, not started'}.\n` +
-      (weeks.includes(cur) ? `Please review week ${cur.n} and suggest weights for week ${cur.n + 1}.\n` : '');
-    return head + '\n' + weeks.map(w => weekText(w).replace(' (this week, just finished)', w === cur ? ' (current)' : '')).join('\n\n');
+      (weeks.includes(cur) ? `Please review week ${cur.n} and plan week ${cur.n + 1}. Instructions are at the bottom.\n` : '');
+    const body = head + '\n' + weeks.map(w => weekText(w).replace(' (this week, just finished)', w === cur ? ' (current)' : '')).join('\n\n');
+    return weeks.includes(cur) ? body + '\n\n' + planAsk(cur) : body;
+  }
+  // What Claude needs to send back so the app can load next week (see pastePlan).
+  function planAsk(cur) {
+    const ex = d => cur.days[d].ex.filter(e => !e.skipped).map(e =>
+      `      {"name": ${JSON.stringify(e.name)}, "reps": ${JSON.stringify(e.reps)}, "smith": ${!!e.smith}, "set_weights": [${e.sets.map(() => 0).join(', ')}], "cue": "why"}`).join(',\n');
+    return `--- Instructions for Claude ---
+${REVIEW_SYSTEM()}
+
+Reply with your review in plain words first. Then end with ONE code block that starts with the line LIFTLOG_PLAN and then this JSON, filled in for week ${cur.n + 1} (set_weights = target weight per set in lb; Smith weights are totals incl. the bar). Keep valid JSON, no comments, so I can paste it into my Lift Log app:
+
+LIFTLOG_PLAN
+{
+  "week_summary": "1-3 sentences on week ${cur.n}",
+  "sessions": [{"day": "A", "review": "..."}, {"day": "B", "review": "..."}],
+  "next_week": [
+    {"day": "A", "plan": "one paragraph for Day A", "exercises": [
+${ex('A')}
+    ]},
+    {"day": "B", "plan": "one paragraph for Day B", "exercises": [
+${ex('B')}
+    ]}
+  ]
+}`;
   }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); closeSheet(); toast('Copied. Paste it into your Claude chat.'); return; } catch {}
