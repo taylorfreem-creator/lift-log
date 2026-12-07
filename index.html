@@ -877,8 +877,28 @@ Rules:
     return nums;
   }
 
+  // A history link carries the weeks after "#add=" (deflate + base64url).
+  // The part after # never leaves the phone: browsers don't send it to the server.
+  async function addFromLink() {
+    const m = location.hash.match(/^#add=([\w-]+)/); if (!m) return;
+    history.replaceState(null, '', location.pathname);
+    try {
+      const b = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+      const bytes = Uint8Array.from(b, c => c.charCodeAt(0));
+      const txt = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+      const d = JSON.parse(txt); if (!Array.isArray(d.weeks) || !d.weeks.length) throw 0;
+      const done = d.weeks.filter(w => w.ended), open = d.weeks.find(w => !w.ended);
+      if (!confirm(`Add ${done.length} weeks of history from this link? Anything you've logged this week is kept.`)) return;
+      snapshot();
+      const nums = mergeWeeks(done, open);
+      save(); render();
+      toast(`Added ${nums.length} weeks. Now on week ${current().n}.`);
+    } catch { toast("That link didn't contain Lift Log history"); }
+  }
+
   // ---------- boot ----------
   load(); save(); render();
+  addFromLink();
   addEventListener('resize', () => { if (tab === 'trends') renderTrends(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
