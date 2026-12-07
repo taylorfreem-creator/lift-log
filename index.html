@@ -816,6 +816,17 @@ Rules:
   async function importWithClaude() {
     const text = $('impText').value.trim();
     if (!text) return $('impText').focus();
+    // A pasted history link or Lift Log file goes straight in, no Claude needed.
+    if (text.includes('#add=')) { await addFromLink(text); $('impText').value = ''; return renderSettings(); }
+    if (text.startsWith('{')) {
+      try {
+        const d = JSON.parse(text);
+        if (Array.isArray(d.weeks) && d.weeks.length) {
+          snapshot(); const nums = mergeWeeks(d.weeks.filter(w => w.ended), d.weeks.find(w => !w.ended));
+          save(); render(); return toast(`Added ${nums.length} weeks. Now on week ${current().n}.`);
+        }
+      } catch {}
+    }
     if (!localStorage.getItem(API_KEY_STORE)) { toast('Add your Claude API key below first'); $('apiKey').focus(); return; }
     const btn = $('impGo'), out = $('impOut');
     btn.disabled = true; out.innerHTML = '<span class="spinner"></span>Claude is reading it…';
@@ -879,9 +890,9 @@ Rules:
 
   // A history link carries the weeks after "#add=" (deflate + base64url).
   // The part after # never leaves the phone: browsers don't send it to the server.
-  async function addFromLink() {
-    const m = location.hash.match(/^#add=([\w-]+)/); if (!m) return;
-    history.replaceState(null, '', location.pathname);
+  async function addFromLink(link) {
+    const m = (link || location.hash).match(/#add=([\w-]+)/); if (!m) return;
+    if (!link) history.replaceState(null, '', location.pathname);
     try {
       const b = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
       const bytes = Uint8Array.from(b, c => c.charCodeAt(0));
