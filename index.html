@@ -287,6 +287,7 @@
       </div>
       <button class="btn primary endweek" id="endWeek">End week ${wk.n} → review & plan week ${wk.n + 1}</button>
       <div class="hint" style="text-align:center">Claude reviews both sessions, writes notes on each, and sets next week's weights.</div>
+      <button class="btn" id="copyChat">Copy for Claude chat</button>
     `;
     v.querySelectorAll('.seg button').forEach(b => b.onclick = () => { day = b.dataset.day; renderWeek(); });
     v.querySelectorAll('[data-f]').forEach(inp => inp.oninput = () => {
@@ -298,6 +299,7 @@
       const ins = v.querySelectorAll('.exedit input[data-k="name"]'); ins[ins.length - 1]?.select();
     };
     $('endWeek').onclick = endWeek;
+    $('copyChat').onclick = exportForChat;
     bindExercises(D);
   }
   const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
@@ -351,7 +353,16 @@
       ${e.smith ? `<div class="plates">${esc(plateText(shown))}</div>` : ''}
     </div>`;
   }
-  const topOfRange = r => { const m = String(r ?? '').match(/(\d+)\s*$/); return m ? +m[1] : null; };
+  // A set with a weight but no reps counts as the top of the rep range.
+  function fillAssumedReps(wk) {
+    let n = 0;
+    for (const d of ['A', 'B']) for (const e of wk.days[d]?.ex || []) for (const s of e.sets)
+      if (s.w != null && s.r == null) { const t = topOfRange(s.tr ?? e.reps); if (t != null) { s.r = t; n++; } }
+    if (n) save();
+    return n;
+  }
+  // "8-10" → 10, "12-15, 2s pause" → 15, "15, 3s pause" → 15
+  const topOfRange = r => { const t = String(r ?? ''), m = t.match(/(\d+)\s*[-–]\s*(\d+)/) || t.match(/(\d+)/); return m ? +(m[2] ?? m[1]) : null; };
 
   // The first logged set of a session stamps today's date, unless one was entered.
   function stampDate(D) {
@@ -369,6 +380,13 @@
           row.querySelector('.done').classList.toggle('on', s.w != null && s.r != null);
           const pl = row.querySelector('.plates'); if (pl) pl.textContent = plateText(s.w ?? s.tw);
         });
+        // Weight entered and reps left alone: assume the top of the range once you leave the field.
+        row.querySelector('input[data-s="w"]').onchange = () => {
+          if (s.w == null || s.r != null) return;
+          s.r = topOfRange(s.tr ?? e.reps); if (s.r == null) return;
+          row.querySelector('input[data-s="r"]').value = s.r;
+          row.querySelector('.done').classList.add('on'); save();
+        };
         row.querySelector('[data-act="fill"]').onclick = () => {
           if (s.w != null && s.r != null) { s.w = null; s.r = null; }
           else { if (s.w == null) s.w = s.tw; if (s.r == null) s.r = topOfRange(s.tr ?? e.reps); stampDate(D); }
@@ -494,6 +512,7 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
 
   async function endWeek() {
     const wk = current();
+    fillAssumedReps(wk);
     if (!hasLogged(wk) && !confirm(`Nothing is logged for week ${wk.n} yet. End it anyway?`)) return;
     const haveKey = !!localStorage.getItem(API_KEY_STORE);
     openSheet(`<h2>End week ${wk.n}</h2>
@@ -663,7 +682,7 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
   function renderHistory() {
     const v = $('view-history');
     const weeks = [...S.weeks].reverse();
-    v.innerHTML = weeks.map((wk, k) => `
+    v.innerHTML = `<button class="btn" id="copyChatH" style="width:100%;margin-bottom:10px">Copy for Claude chat</button>` + weeks.map((wk, k) => `
       <details class="week" ${k < 2 ? 'open' : ''}>
         <summary><span>Week ${wk.n}${wk.ended ? '' : ' · in progress'}</span><span class="muted">${esc(wk.days.A?.date?.slice(5) || '')}${wk.days.B?.date ? ' · ' + esc(wk.days.B.date.slice(5)) : ''}</span></summary>
         ${wk.source ? `<div class="hint" style="margin-top:6px">${esc(wk.source)}</div>` : ''}
@@ -675,6 +694,40 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
           ${wk.review?.[d] ? `<div class="review">${esc(wk.review[d])}</div>` : ''}
         </div>`; }).join('')}
       </details>`).join('');
+    $('copyChatH').onclick = exportForChat;
+  }
+
+  // ---------- Copy for Claude chat (no API key needed) ----------
+  function exportForChat() {
+    fillAssumedReps(current());
+    const all = S.weeks, cur = current();
+    const pick = k => k === 'all' ? all : all.slice(-k);
+    openSheet(`<h2>Copy for Claude chat</h2>
+      <div class="prose muted">Copies your log as text. Paste it into your workout chat in the Claude app.</div>
+      <div class="stack">
+        <button class="btn primary" data-x="1">This week (week ${cur.n})</button>
+        <button class="btn" data-x="2">This week + last week</button>
+        <button class="btn" data-x="5">Last 5 weeks</button>
+        <button class="btn" data-x="all">All ${all.length} weeks</button>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-x="close">Close</button></div>`);
+    sheetBtn('close', closeSheet);
+    for (const k of ['1', '2', '5', 'all']) sheetBtn(k, () => copyText(chatText(pick(k === 'all' ? 'all' : +k))));
+  }
+  function chatText(weeks) {
+    const cur = current();
+    const head = `Lift Log export · ${weeks.length === 1 ? `week ${weeks[0].n}` : `weeks ${weeks[0].n}–${weeks.at(-1).n}`} · Smith bar ${S.settings.bar} lb\n` +
+      `Sets are weight x reps (lb). Week ${cur.n} is ${hasLogged(cur) ? 'in progress' : 'planned, not started'}.\n` +
+      (weeks.includes(cur) ? `Please review week ${cur.n} and suggest weights for week ${cur.n + 1}.\n` : '');
+    return head + '\n' + weeks.map(w => weekText(w).replace(' (this week, just finished)', w === cur ? ' (current)' : '')).join('\n\n');
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); closeSheet(); toast('Copied. Paste it into your Claude chat.'); return; } catch {}
+    // Clipboard blocked: show the text to copy by hand.
+    $('sheet').innerHTML = `<h2>Copy this</h2><textarea rows="12" readonly style="width:100%">${esc(text)}</textarea>
+      <div class="row" style="justify-content:flex-end"><button class="btn" data-x="close">Close</button></div>`;
+    const ta = $('sheet').querySelector('textarea'); ta.focus(); ta.select();
+    sheetBtn('close', closeSheet);
   }
 
   // ---------- SETTINGS ----------
