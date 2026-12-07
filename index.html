@@ -165,7 +165,7 @@
 
   // ---------- starting data ----------
   // No personal history lives in the code: a fresh install starts with the program and no numbers.
-  // History comes in through Settings → Restore JSON or Import history, and stays on the device.
+  // History comes in through Settings → Add weeks from file, Restore JSON or Import history, and stays on the device.
   const T_ = (w, r) => ({ tw: w, tr: r, w: null, r: null });
   const blankEx = (name, reps, smith = false) => ({ name, reps, smith, rpe: null, cue: '', sets: [T_(null, reps), T_(null, reps), T_(null, reps)] });
   const SEED = () => ({
@@ -269,7 +269,7 @@
     const gap = missing.length ? (missing.length === 1 ? `Week ${missing[0]} is` : `Weeks ${missing[0]}–${missing.at(-1)} are`) : '';
     const fresh = !ended().length && !hasLogged(wk);
     v.innerHTML = `
-      ${fresh ? `<div class="banner">Welcome. To load your history, go to <b>Settings → Restore JSON</b> (backup file) or <b>Import history</b> (paste sheets or chat text). Or set the week number in Settings and start logging.</div>` : ''}
+      ${fresh ? `<div class="banner">Welcome. To load your history, go to <b>Settings → Add weeks from file</b> (history file) or <b>Import history</b> (paste sheets or chat text). Or set the week number in Settings and start logging.</div>` : ''}
       ${gap ? `<div class="banner">${gap} missing from history. Add them in <b>Settings → Import history</b> for fuller trends.</div>` : ''}
       <div class="seg">
         ${['A', 'B'].map(d => `<button data-day="${d}" class="${d === day ? 'on' : ''}">Day ${d}<small>${esc(wk.days[d].focus)}</small></button>`).join('')}
@@ -752,7 +752,11 @@ Rules:
       </div>
       <div class="card stack">
         <b>Backup</b>
+        <button class="btn primary" id="addFile">Add weeks from file</button>
+        <span class="hint">Adds the weeks in a Lift Log file to what's here. Weeks with the same number are replaced; what you've logged this week is kept.</span>
+        <input type="file" id="addFileIn" accept="application/json,.json" hidden>
         <div class="row"><button class="btn" id="exp" style="flex:1">Export JSON</button><button class="btn" id="impJson" style="flex:1">Restore JSON</button></div>
+        <span class="hint">Restore replaces everything on this phone with the file.</span>
         <input type="file" id="jsonFile" accept="application/json,.json" hidden>
         <button class="btn danger" id="reset">Reset to starting data</button>
       </div>`;
@@ -790,6 +794,18 @@ Rules:
       try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.weeks)) throw 0; snapshot(); S = d; save(); render(); toast('Backup restored'); }
       catch { toast("That file isn't a Lift Log backup"); }
     };
+    $('addFile').onclick = () => $('addFileIn').click();
+    $('addFileIn').onchange = async e => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      let d;
+      try { d = JSON.parse(await f.text()); if (!Array.isArray(d.weeks) || !d.weeks.length) throw 0; }
+      catch { return toast("That file isn't a Lift Log backup"); }
+      snapshot();
+      const done = d.weeks.filter(w => w.ended), open = d.weeks.find(w => !w.ended);
+      const nums = mergeWeeks(done, open);
+      save(); render();
+      toast(`Added ${nums.length} week${nums.length === 1 ? '' : 's'}. Now on week ${current().n}.`);
+    };
     $('reset').onclick = () => {
       if (!confirm('Erase everything and go back to a blank program? Export a backup first if you want to keep it.')) return;
       snapshot(); localStorage.removeItem(STORE); load(); save(); render(); toast('Reset');
@@ -817,10 +833,7 @@ Rules:
   }
 
   function mergeImported(weeks) {
-    const cur = current();
-    const curLogged = hasLogged(cur);
-    const prevMax = Math.max(0, ...S.weeks.slice(0, -1).map(w => w.n));
-    const nums = [];
+    const out = [];
     for (const w of weeks.sort((a, b) => a.week - b.week)) {
       const days = {};
       for (const d of w.days) days[d.day] = {
@@ -829,15 +842,31 @@ Rules:
           sets: e.sets.map(s => ({ w: s.weight, r: s.reps })) })),
       };
       for (const d of ['A', 'B']) if (!days[d]) days[d] = { focus: '', date: '', bw: null, plan: '', notes: '', ex: [] };
-      const wk = { n: w.week, ended: true, days, review: w.coach_summary ? { summary: w.coach_summary } : undefined };
+      out.push({ n: w.week, ended: true, days, review: w.coach_summary ? { summary: w.coach_summary } : undefined });
+    }
+    return mergeWeeks(out);
+  }
+
+  // Merge finished weeks into the history, keeping whatever is logged in the open week.
+  // `open` is an optional unfinished week from a file, used when nothing is logged here yet.
+  function mergeWeeks(weeks, open) {
+    const cur = current();
+    const curLogged = hasLogged(cur);
+    const prevMax = Math.max(0, ...S.weeks.slice(0, -1).map(w => w.n));
+    const nums = [];
+    for (const wk of [...weeks].sort((a, b) => a.n - b.n)) {
       // Importing the open week itself (or a later one) closes it: the source has the real numbers.
-      const i = S.weeks.findIndex(x => x.n === w.week && x !== cur);
+      const i = S.weeks.findIndex(x => x.n === wk.n && x !== cur);
       if (i >= 0) S.weeks[i] = wk; else S.weeks.splice(S.weeks.length - 1, 0, wk);
-      nums.push(w.week);
+      nums.push(wk.n);
     }
     const hist = S.weeks.slice(0, -1).sort((a, b) => a.n - b.n);
+    if (!hist.length) { S.weeks = [open && !curLogged ? open : cur]; return nums; }
     const maxN = hist.at(-1).n;
-    if (maxN >= cur.n) {
+    if (open && !curLogged && open.n > maxN) {
+      // The file's own open week (with its plan) is newer than everything here: take it.
+      S.weeks = [...hist, open];
+    } else if (maxN >= cur.n) {
       // The open week is now behind the imported history: move it after the latest week.
       if (curLogged) { cur.n = maxN + 1; S.weeks = [...hist, cur]; }
       else S.weeks = [...hist, weekFrom(hist.at(-1), maxN + 1, `Targets copied from week ${maxN} (imported).`)];
