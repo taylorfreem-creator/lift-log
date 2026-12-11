@@ -162,6 +162,7 @@
   // Same key name as Daily Tally, so a key saved there works here when both are on the same site.
   const API_KEY_STORE = 'dailyTally.apiKey';
   const MODEL = 'claude-opus-5-5';
+  const VERSION = '2026-12-11b'; // shown in Settings so you can tell an update arrived
 
   // ---------- starting data ----------
   // No personal history lives in the code: a fresh install starts with the program and no numbers.
@@ -302,7 +303,7 @@
       </div>
       <button class="btn primary endweek" id="endWeek">End week ${wk.n} → review & plan week ${wk.n + 1}</button>
       <div class="hint" style="text-align:center">Claude reviews both sessions, writes notes on each, and sets next week's weights.</div>
-      <button class="btn" id="copyChat">Copy for Claude chat</button>
+      <div class="row"><button class="btn" id="copyChat" style="flex:1">Copy for Claude chat</button><button class="btn" id="pasteChat" style="flex:1">Paste plan from chat</button></div>
     `;
     v.querySelectorAll('.seg button').forEach(b => b.onclick = () => { day = b.dataset.day; renderWeek(); });
     v.querySelectorAll('[data-f]').forEach(inp => inp.oninput = () => {
@@ -315,6 +316,7 @@
     };
     $('endWeek').onclick = endWeek;
     $('copyChat').onclick = exportForChat;
+    $('pasteChat').onclick = () => pastePlan(wk);
     bindExercises(D);
   }
   const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
@@ -544,7 +546,7 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
       </div>`);
     sheetBtn('close', closeSheet);
     sheetBtn('copy', () => copyText(chatText(S.weeks.slice(-2))));
-    sheetBtn('paste', () => pastePlan(wk));
+    sheetBtn('paste', () => pastePlan(wk, true));
     sheetBtn('plain', () => { snapshot(); wk.ended = true; S.weeks.push(weekFrom(wk, wk.n + 1, '')); save(); closeSheet(); day = 'A'; render(); toast(`Week ${wk.n + 1} started`); });
     sheetBtn('go', async () => {
       $('sheet').innerHTML = `<h2>Reviewing week ${wk.n}…</h2><div class="prose muted"><span class="spinner"></span>Claude is reading this week and your recent history. This can take up to a minute.</div>`;
@@ -594,9 +596,23 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
     }
     return r;
   }
-  function pastePlan(wk) {
+  // Fill an already-started (but not yet logged) week with a plan; the review goes on the week before it.
+  function planCurrentWeek(wk, r) {
+    const prev = ended().at(-1);
+    snapshot();
+    if (prev && (r.week_summary || r.sessions)) prev.review = { summary: r.week_summary || '', A: r.sessions?.find(s => s.day === 'A')?.review || '', B: r.sessions?.find(s => s.day === 'B')?.review || '' };
+    const fresh = weekFromPlan(prev || wk, wk.n, r.next_week);
+    S.weeks[S.weeks.length - 1] = fresh;
+    save(); day = 'A'; render();
+    if (prev?.review) showReview(prev);
+  }
+  function pastePlan(wk, closing = false) {
+    // Nothing logged yet this week (e.g. you already ended last week): the plan is for this week.
+    const intoThis = !closing && !hasLogged(wk) && ended().length > 0;
     openSheet(`<h2>Paste plan from chat</h2>
-      <div class="prose muted">Copy Claude's reply (or just its LIFTLOG_PLAN block) and paste it here. Week ${wk.n} closes and week ${wk.n + 1} is set up with the new targets.</div>
+      <div class="prose muted">Copy Claude's reply (or just its LIFTLOG_PLAN block) and paste it here. ${intoThis
+        ? `Week ${wk.n}'s targets are replaced with the new plan, and the review is saved on week ${ended().at(-1).n}.`
+        : `Week ${wk.n} closes and week ${wk.n + 1} is set up with the new targets.`}</div>
       <textarea id="planText" rows="8" style="width:100%" placeholder="Paste Claude's reply here"></textarea>
       <input type="file" id="planFile" accept=".json,.txt,application/json,text/plain" hidden>
       <div id="planErr" class="hint"></div>
@@ -605,7 +621,12 @@ Write the day "plan" paragraph in the same voice as the past "Plan going in" not
         <button class="btn" data-x="file">Choose file</button>
         <button class="btn primary" data-x="use">Use this plan</button>
       </div>`);
-    const use = text => { try { applyReview(wk, parsePlan(text)); toast(`Week ${wk.n + 1} planned`); } catch (e) { $('planErr').textContent = e.message; } };
+    const use = text => {
+      try {
+        const r = parsePlan(text);
+        if (intoThis) { planCurrentWeek(wk, r); toast(`Week ${wk.n} planned`); } else { applyReview(wk, r); toast(`Week ${wk.n + 1} planned`); }
+      } catch (e) { $('planErr').textContent = e.message; }
+    };
     sheetBtn('close', closeSheet);
     sheetBtn('file', () => $('planFile').click());
     $('planFile').onchange = async e => { const f = e.target.files[0]; if (f) use(await f.text()); };
@@ -905,7 +926,8 @@ Rules:
         <span class="hint">Restore replaces everything on this phone with the file.</span>
         <input type="file" id="jsonFile" accept="application/json,.json" hidden>
         <button class="btn danger" id="reset">Reset to starting data</button>
-      </div>`;
+      </div>
+      <div class="hint" style="text-align:center">Lift Log version ${VERSION}</div>`;
     $('barW').onchange = e => { S.settings.bar = num(e.target.value) ?? 25; save(); renderSettings(); };
     $('plates').onchange = e => {
       const p = [], max = {};
@@ -1061,7 +1083,12 @@ Rules:
   load(); save(); render();
   addFromLink();
   addEventListener('resize', () => { if (tab === 'trends') renderTrends(); });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // When a new version takes over, reload once so you see it right away.
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+  }
 })();
 </script>
 </body>
