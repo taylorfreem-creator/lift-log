@@ -169,7 +169,7 @@
   const T_ = (w, r) => ({ tw: w, tr: r, w: null, r: null });
   const blankEx = (name, reps, smith = false) => ({ name, reps, smith, rpe: null, cue: '', sets: [T_(null, reps), T_(null, reps), T_(null, reps)] });
   const SEED = () => ({
-    settings: { bar: 25, plates: [45, 35, 25, 10, 5, 2.5], barFixed: true },
+    settings: { bar: 25, plates: [45, 35, 25, 10, 5, 2.5], plateMax: { 45: 1, 35: 1 }, barFixed: true },
     weeks: [
       { n: 1, ended: false, days: {
         A: { focus: 'Hinge · Vertical push · Horizontal pull', date: '', bw: null, notes: '', plan: '', ex: [
@@ -201,6 +201,8 @@
     if (!S || !Array.isArray(S.weeks)) S = SEED();
     // Early copies defaulted to a 20 lb bar; the bar is 25 lb.
     if (!S.settings.barFixed) { if (S.settings.bar === 20) S.settings.bar = 25; S.settings.barFixed = true; }
+    // Plates per side you actually have (missing = plenty). The gym has one 45 and one 35 per side.
+    if (!S.settings.plateMax) S.settings.plateMax = { 45: 1, 35: 1 };
   }
   const save = () => localStorage.setItem(STORE, JSON.stringify(S));
   const current = () => S.weeks[S.weeks.length - 1];
@@ -227,14 +229,27 @@
     let per = (Number(total) - bar) / 2;
     if (per < 0) return `less than the ${bar} lb bar`;
     if (per === 0) return 'bar only';
-    const out = [];
-    for (const p of [...S.settings.plates].sort((a, b) => b - a)) {
-      while (per >= p - 1e-9) { out.push(p); per -= p; }
-    }
-    let t = 'per side: ' + out.join(' + ');
-    if (per > 0.01) t += ` (+${+per.toFixed(2)} lb you can't load)`;
-    return t;
+    const out = loadPlates(per);
+    if (out) return 'per side: ' + out.join(' + ');
+    const near = loadPlates(per, true);
+    return `can't load exactly with your plates · closest per side: ${near.plates.join(' + ') || 'none'} (${bar + 2 * near.sum} lb total)`;
   }
+  // Fewest plates per side that add up to `per`, within how many of each plate you have.
+  // With `closest`, the heaviest loadable amount at or under `per` instead.
+  function loadPlates(per, closest = false) {
+    const ps = [...S.settings.plates].sort((a, b) => b - a), max = S.settings.plateMax || {};
+    let best = null;
+    const go = (i, left, used) => {
+      if (Math.abs(left) < 1e-9) { if (!best || used.length < best.length) best = [...used]; return; }
+      if (i >= ps.length || (best && used.length >= best.length)) return;
+      const p = ps[i], cap = Math.min(max[p] ?? 99, Math.floor((left + 1e-9) / p));
+      for (let c = cap; c >= 0; c--) { for (let k = 0; k < c; k++) used.push(p); go(i + 1, left - c * p, used); used.length -= c; }
+    };
+    if (!closest) { go(0, per, []); return best; }
+    for (let t = Math.floor(per / 2.5) * 2.5; t >= 0; t -= 2.5) { best = null; go(0, t, []); if (best) return { plates: best, sum: t }; }
+    return { plates: [], sum: 0 };
+  }
+  const plateStr = () => S.settings.plates.map(p => S.settings.plateMax?.[p] != null ? `${p}x${S.settings.plateMax[p]}` : `${p}`).join(', ');
 
   // ---------- tabs ----------
   let tab = 'week', day = 'A';
@@ -506,7 +521,7 @@ Progression rules this lifter has been following:
 - RPE 9 with clean reps: small push, or push only the last set.
 - RPE 10 or missed reps: hold the weight and chase clean reps; drop only if reps fell well short or notes mention pain.
 - Respect equipment notes (e.g. a machine that only moves in 10 lb steps) and anything the lifter wrote.
-- Smith machine weights are the TOTAL including a ${S.settings.bar} lb bar; the lifter loads equal plates per side from: ${S.settings.plates.join(', ')} lb. Every Smith target must be loadable: (total − ${S.settings.bar}) / 2 must be a sum of those plates.
+- Smith machine weights are the TOTAL including a ${S.settings.bar} lb bar; the lifter loads equal plates per side from: ${plateStr()} lb ("45x1" = only one of that plate per side; no count = plenty). Every Smith target must be loadable: (total − ${S.settings.bar}) / 2 must be a sum of those plates within those counts.
 - Keep the same exercises, order and exact names as this week unless the notes ask for a change. Keep "smith" true for Smith machine lifts. Use the same number of sets as this week unless you have a reason.
 Write the day "plan" paragraph in the same voice as the past "Plan going in" notes: one clause per exercise, numbers first, plain words. Units are lb.`;
 
@@ -864,8 +879,9 @@ Rules:
         <b>Smith machine</b>
         <div class="grid2">
           <div><label class="hint">Bar weight (lb)</label><input id="barW" type="number" inputmode="decimal" value="${S.settings.bar}"></div>
-          <div><label class="hint">Plates (lb, comma-separated)</label><input id="plates" value="${S.settings.plates.join(', ')}"></div>
+          <div><label class="hint">Plates (lb)</label><input id="plates" value="${plateStr()}"></div>
         </div>
+        <div class="hint">Write 45x1 if you only have one of that plate per side. No count means plenty.</div>
         <div class="hint">Smith weights you log are totals including the bar. Example: ${S.settings.bar + 90} lb → ${esc(plateText(S.settings.bar + 90))}.</div>
       </div>
       <div class="card stack">
@@ -892,8 +908,12 @@ Rules:
       </div>`;
     $('barW').onchange = e => { S.settings.bar = num(e.target.value) ?? 25; save(); renderSettings(); };
     $('plates').onchange = e => {
-      const p = e.target.value.split(/[,\s]+/).map(Number).filter(x => x > 0);
-      if (p.length) { S.settings.plates = p; save(); } renderSettings();
+      const p = [], max = {};
+      for (const t of e.target.value.split(/[,\s]+/)) {
+        const m = t.match(/^(\d+(?:\.\d+)?)(?:x(\d+))?$/i); if (!m || !(+m[1] > 0)) continue;
+        p.push(+m[1]); if (m[2]) max[+m[1]] = +m[2];
+      }
+      if (p.length) { S.settings.plates = p; S.settings.plateMax = max; save(); } renderSettings();
     };
     $('keySave').onclick = () => { const k = $('apiKey').value.trim(); if (!k) return; localStorage.setItem(API_KEY_STORE, k); toast('Key saved'); };
     $('keyClear').onclick = () => { localStorage.removeItem(API_KEY_STORE); $('apiKey').value = ''; toast('Key removed'); };
