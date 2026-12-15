@@ -162,7 +162,7 @@
   // Same key name as Daily Tally, so a key saved there works here when both are on the same site.
   const API_KEY_STORE = 'dailyTally.apiKey';
   const MODEL = 'claude-opus-5-5';
-  const VERSION = '2026-12-11b'; // shown in Settings so you can tell an update arrived
+  const VERSION = '2026-12-15'; // shown in Settings so you can tell an update arrived
 
   // ---------- starting data ----------
   // No personal history lives in the code: a fresh install starts with the program and no numbers.
@@ -341,6 +341,9 @@
       </div>
       ${ed ? `<div class="exedit">
         <div><label>Name</label><input data-k="name" value="${esc(e.name)}"></div>
+        <div><label>Target weight per set (lb)${e.smith ? ', total with bar' : ''}</label>
+          <div class="row">${e.sets.map((x, j) => `<input type="number" inputmode="decimal" step="any" data-tw="${j}" value="${x.tw ?? ''}" placeholder="Set ${j + 1}" aria-label="Set ${j + 1} target" style="flex:1;min-width:0">`).join('')}</div>
+          <div class="hint">Changes the plan only. What you lift still goes in the set rows above.</div></div>
         <div class="row">
           <div style="flex:1"><label>Rep range</label><input data-k="reps" value="${esc(e.reps)}"></div>
           <label class="chk" style="margin-top:16px"><input type="checkbox" data-k="smith" ${e.smith ? 'checked' : ''}> Smith machine</label>
@@ -421,6 +424,9 @@
         const k = inp.dataset.k;
         e[k] = k === 'smith' ? inp.checked : inp.value.trim();
         save(); renderWeek();
+      });
+      card.querySelectorAll('.exedit [data-tw]').forEach(inp => inp.onchange = () => {
+        e.sets[+inp.dataset.tw].tw = num(inp.value); save(); renderWeek();
       });
       const mv = d => { const k = i + d; if (k < 0 || k >= D.ex.length) return; [D.ex[i], D.ex[k]] = [D.ex[k], D.ex[i]]; editing.clear(); editing.add(k); save(); renderWeek(); };
       card.querySelector('[data-act="up"]')?.addEventListener('click', () => mv(-1));
